@@ -287,6 +287,55 @@ async def _follow_moved_ids(
     return {**saved, **moved}, blocked
 
 
+def _moved_beyond_the_lookup(
+    decision: refresh_match.RefreshMatch, anchors: dict[str, str], record: dict
+) -> dict[str, str]:
+    """The followed ids found only through an anchor lookup: namespace -> the live id.
+
+    A move whose live id the primary lookup itself reported needs no second lookup."""
+    reported: dict[str, set[str]] = {}
+    for ids in (record.get("provider_id_claims") or {}).values():
+        for namespace, claim in ids.items():
+            for value in [claim] if isinstance(claim, str) else claim:
+                reported.setdefault(namespace, set()).add(str(value))
+    return {
+        namespace: move["to"]
+        for namespace, move in decision.followed.items()
+        if namespace in anchors and move["to"] not in reported.get(namespace, set())
+    }
+
+
+async def _lookup_final_identity(
+    db: AsyncSession,
+    user_id: UUID,
+    game: Game,
+    *,
+    final_ids: dict[str, str],
+    previous: dict,
+    payload: MetadataRefreshRequest,
+    preferences: dict,
+) -> tuple[dict, dict | None, list[str]]:
+    """The lookup record and its result for the saved ids with each followed id replaced by the
+    live one. The first lookup's identity verdicts stay, since they are what decided the follow."""
+    ids = {**(game.provider_ids or {}), **final_ids}
+    final, failures = await resolve_library_record(
+        db,
+        user_id,
+        library_candidate(
+            game.title,
+            MediaType.GAME,
+            ids,
+            game.release_date.year if game.release_date else None,
+        ),
+        include_media=payload.fill_missing_art or payload.overwrite_existing_art,
+        preferences=preferences,
+    )
+    results = [game_result(final)] if final else []
+    record = {**final, **reverify_record(final, ids)}
+    record["provider_identities"] = previous.get("provider_identities") or {}
+    return record, (results[0] if results else None), failures
+
+
 def _record_followed_ids(
     db: AsyncSession,
     game: Game,
@@ -486,6 +535,24 @@ async def refresh_game_metadata(
             decision,
             {"candidate": candidate, "provider": match.get("provider")},
         )
+    # A move found through an anchor (a second redirect: A -> C was adopted, now A -> D) was
+    # evidenced by the anchor lookup, but `record` and `match` still describe the saved id C. Ask
+    # about the final identity D so the fields applied belong to the id that is saved (#541).
+    final_ids = _moved_beyond_the_lookup(decision, anchors, record)
+    if final_ids:
+        record, match, final_failures = await _lookup_final_identity(
+            db,
+            current_user.id,
+            game,
+            final_ids=final_ids,
+            previous=record,
+            payload=payload,
+            preferences=preferences,
+        )
+        provider_errors.extend(final_failures)
+        if match is None:
+            await db.commit()
+            return _refresh_outcome("no-match", game, provider_errors, decision)
     # A title-only match is previewed; it is applied only once the person confirms this very
     # candidate. The lookup above ran again, so a different candidate with the same title (a
     # remake, a re-ranked provider) is offered for confirmation instead of being saved.

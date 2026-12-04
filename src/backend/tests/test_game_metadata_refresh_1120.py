@@ -566,6 +566,56 @@ async def test_a_second_redirect_from_the_original_anchor_is_followed_automatica
     }
 
 
+async def test_a_second_redirect_applies_the_fields_of_the_final_record_not_the_adopted_one(
+    owner, providers, client
+):
+    """#541: after A -> C was adopted and Atlas redirects A -> D, C still answers as its own
+    record with different fields. The refresh must save D's id and apply D's fields, not D's id
+    together with C's fields."""
+    user_id, _ = owner
+    original_id, target_id, third_id = ATLAS_ID, OTHER_ATLAS_ID, "atlas:01JTESTTHIRDRECORD000000"
+    answers = {
+        original_id: MetadataPatch(
+            title="C",
+            description="Text from C",
+            provider_ids={"atlas": target_id},
+            identity=MetadataIdentity(match="redirect", previous_ids={"atlas": original_id}),
+        ),
+        target_id: MetadataPatch(
+            title="C",
+            description="Text from C",
+            provider_ids={"atlas": target_id},
+            identity=MetadataIdentity(match="id"),
+        ),
+        third_id: MetadataPatch(
+            title="D",
+            description="Text from D",
+            provider_ids={"atlas": third_id},
+            identity=MetadataIdentity(match="id"),
+        ),
+    }
+    atlas = atlas_by_id(answers)
+    providers(atlas)
+    game_id = await add_game(user_id, title="A", provider_ids={"atlas": original_id})
+
+    await refresh(client, game_id)
+    game = await stored(game_id)
+    assert (game.provider_ids["atlas"], game.description) == (target_id, "Text from C")
+
+    # Atlas detaches that merge and redirects the ORIGINAL id to a different record
+    answers[original_id] = MetadataPatch(
+        title="D",
+        description="Text from D",
+        provider_ids={"atlas": third_id},
+        identity=MetadataIdentity(match="redirect", previous_ids={"atlas": original_id}),
+    )
+    await refresh(client, game_id)
+
+    game = await stored(game_id)
+    assert game.provider_ids["atlas"] == third_id
+    assert game.description == "Text from D"
+
+
 # --- C4.4 rule 4: a conflict verdict applies nothing ------------------------------------------
 
 
