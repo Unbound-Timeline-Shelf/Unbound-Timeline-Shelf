@@ -708,6 +708,98 @@ async def test_restore_keeps_two_distinct_same_titled_books_with_no_other_identi
     assert len(items_after) == 2
 
 
+async def test_restore_keeps_same_titled_books_that_differ_only_in_their_reads(http, people):
+    """#542: two valid title-only books can be identical at work level and differ only in their
+    reading histories. Both must survive a restore into an empty library with their reads, and
+    restoring the same backup again must not duplicate either."""
+    _, other = people
+    export = {
+        "format_version": 3,
+        "exported_at": 1,
+        "books": [
+            {
+                "title": "Untitled",
+                "sort_title": "Untitled",
+                "reads": [{"progress_unit": "page", "progress_value": 10, "outcome": "reading"}],
+            },
+            {
+                "title": "Untitled",
+                "sort_title": "Untitled",
+                "reads": [{"progress_unit": "page", "progress_value": 20, "outcome": "reading"}],
+            },
+        ],
+    }
+    first = await http.post("/api/import/media", files=_upload(export), headers=other.headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["created"]["books"] == 2, first.json()
+    assert first.json()["skipped"]["books"] == 0
+
+    items = (await http.get("/api/book/list", headers=other.headers)).json()["items"]
+    assert len(items) == 2
+    progress = []
+    for item in items:
+        book = (await http.get(f"/api/book/get/{item['id']}", headers=other.headers)).json()
+        assert len(book["reads"]) == 1
+        progress.append(float(book["reads"][0]["progress_value"]))
+    assert sorted(progress) == [10.0, 20.0]
+
+    again = await http.post("/api/import/media", files=_upload(export), headers=other.headers)
+    assert again.json()["created"]["books"] == 0 and again.json()["skipped"]["books"] == 2
+    assert len((await http.get("/api/book/list", headers=other.headers)).json()["items"]) == 2
+
+
+async def test_restore_keeps_same_titled_books_that_differ_only_in_isbn_less_editions(http, people):
+    _, other = people
+    export = {
+        "format_version": 3,
+        "exported_at": 1,
+        "books": [
+            {
+                "title": "Untitled",
+                "sort_title": "Untitled",
+                "editions": [{"format": "paperback", "name": "Reading copy"}],
+            },
+            {
+                "title": "Untitled",
+                "sort_title": "Untitled",
+                "editions": [{"format": "hardcover", "name": "Gift copy"}],
+            },
+        ],
+    }
+    first = await http.post("/api/import/media", files=_upload(export), headers=other.headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["created"]["books"] == 2, first.json()
+    again = await http.post("/api/import/media", files=_upload(export), headers=other.headers)
+    assert again.json()["created"]["books"] == 0 and again.json()["skipped"]["books"] == 2
+    assert len((await http.get("/api/book/list", headers=other.headers)).json()["items"]) == 2
+
+
+async def test_restore_is_idempotent_for_a_book_whose_invalid_read_was_dropped(http, people):
+    """A read the restore drops (page progress past the edition's pages) is not part of the
+    identity, so the second restore still recognises the book it created."""
+    _, other = people
+    export = {
+        "format_version": 3,
+        "exported_at": 1,
+        "books": [
+            {
+                "title": "Short Book",
+                "sort_title": "Short Book",
+                "editions": [{"id": "e1", "format": "paperback", "page_count": 100}],
+                "reads": [
+                    {"edition_id": "e1", "progress_unit": "page", "progress_value": 50},
+                    {"edition_id": "e1", "progress_unit": "page", "progress_value": 500},
+                ],
+            }
+        ],
+    }
+    first = await http.post("/api/import/media", files=_upload(export), headers=other.headers)
+    assert first.json()["created"]["books"] == 1, first.json()
+    again = await http.post("/api/import/media", files=_upload(export), headers=other.headers)
+    assert again.json()["created"]["books"] == 0 and again.json()["skipped"]["books"] == 1
+    assert len((await http.get("/api/book/list", headers=other.headers)).json()["items"]) == 1
+
+
 async def test_an_export_from_before_books_still_imports_and_reports_no_books(http, people):
     _, other = people
     older = {

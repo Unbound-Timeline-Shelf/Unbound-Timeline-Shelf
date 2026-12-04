@@ -345,7 +345,9 @@ _BOOK_IDENTITY_EXTRAS = {
     "first_published_precision",
     "sort_title",
 }
-_BookIdentity: TypeAlias = tuple[str, int | None, tuple[str, ...], str | None, tuple[Any, ...]]
+_BookIdentity: TypeAlias = tuple[
+    str, int | None, tuple[str, ...], str | None, tuple[Any, ...], tuple[Any, ...]
+]
 
 
 def _hashable(value: Any) -> Any:
@@ -397,6 +399,69 @@ def _book_extra_values(fields: dict[str, Any], columns: tuple[str, ...]) -> tupl
     return tuple(values)
 
 
+def _child_columns(model: type) -> tuple[str, ...]:
+    return tuple(
+        sorted(column.key for column in class_mapper(model).columns if column.key not in _NEVER)
+    )
+
+
+def _child_key(model: type, getter: Any) -> tuple[Any, ...]:
+    """One read or edition as a comparable tuple of its own columns (never its ids or stamps).
+
+    ``getter(key)`` answers a stored column, or ``_MISSING`` for a field an entry leaves out, which
+    then counts as the column's own default, exactly as the insert would store it."""
+    mapper = class_mapper(model)
+    values = []
+    for key in _child_columns(model):
+        value = getter(key)
+        if value is _MISSING:
+            value = _column_default(mapper.columns[key])
+        values.append(_hashable(value))
+    return tuple(values)
+
+
+_MISSING = object()
+
+
+def _entry_children_key(raw: dict[str, Any]) -> tuple[Any, ...]:
+    """What a book keeps beneath the work: its valid reads and its editions without an ISBN.
+
+    The work-level fields and the lowest ISBN do not tell two valid books apart when they only
+    differ in their reading histories (title-only books are allowed), so these are part of the
+    identity (#542). An entry the restore would drop (an invalid read or edition) is left out here
+    too, so the key matches the restored rows when the same backup is restored again."""
+    problems: list[str] = []
+    page_counts: dict[str, int | None] = {}
+    editions: list[tuple[Any, ...]] = []
+    seen_isbns: set[str] = set()
+    entries = raw.get("editions") or []
+    for entry in entries[:MAX_BOOK_EDITIONS] if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        fields = _edition_fields(entry, seen_isbns, problems)
+        if fields is None:
+            continue
+        if entry.get("id") is not None:
+            page_counts[str(entry["id"])] = fields.get("page_count")
+        if fields.get("isbn_13") is None and fields.get("isbn_10") is None:
+            editions.append(
+                ("edition", *_child_key(BookEdition, lambda k, f=fields: f.get(k, _MISSING)))
+            )
+    reads: list[tuple[Any, ...]] = []
+    entries = raw.get("reads") or []
+    for entry in entries[:MAX_BOOK_READS] if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        fields = _fields(BookReading, entry)
+        if fields.get("progress_unit") is None:
+            fields["progress_unit"] = ProgressUnit.PAGE
+        reading = BookReading(**fields)
+        if reading_problem(reading, page_counts.get(str(entry.get("edition_id")))) is not None:
+            continue
+        reads.append(("read", *_child_key(BookReading, lambda k, f=fields: f.get(k, _MISSING))))
+    return tuple(sorted(editions + reads, key=repr))
+
+
 def _book_identity(title: str, fields: dict[str, Any], raw: dict[str, Any]) -> _BookIdentity:
     return (
         title.lower(),
@@ -404,6 +469,7 @@ def _book_identity(title: str, fields: dict[str, Any], raw: dict[str, Any]) -> _
         _author_key(fields.get("authors")),
         _entry_isbn13(raw),
         _book_extra_values(fields, _book_extra_columns()),
+        _entry_children_key(raw),
     )
 
 
@@ -428,6 +494,21 @@ async def _existing_books(db: AsyncSession, user_id: Any) -> set[_BookIdentity]:
             continue
         if book_id not in isbn_by_book or isbn_13 < isbn_by_book[book_id]:
             isbn_by_book[book_id] = isbn_13
+    ids = [row.id for row in rows]
+    children: dict[Any, list[tuple[Any, ...]]] = {}
+    stored_editions = (
+        (await db.execute(select(BookEdition).where(BookEdition.book_id.in_(ids)))).scalars().all()
+    )
+    for edition in stored_editions:
+        if edition.isbn_13 is None and edition.isbn_10 is None:
+            key = _child_key(BookEdition, lambda k, e=edition: getattr(e, k))
+            children.setdefault(edition.book_id, []).append(("edition", *key))
+    stored_reads = (
+        (await db.execute(select(BookReading).where(BookReading.book_id.in_(ids)))).scalars().all()
+    )
+    for reading in stored_reads:
+        key = _child_key(BookReading, lambda k, r=reading: getattr(r, k))
+        children.setdefault(reading.book_id, []).append(("read", *key))
     columns = _book_extra_columns()
     return {
         (
@@ -436,6 +517,7 @@ async def _existing_books(db: AsyncSession, user_id: Any) -> set[_BookIdentity]:
             _author_key(book.authors),
             isbn_by_book.get(book.id),
             tuple(_hashable(getattr(book, key)) for key in columns),
+            tuple(sorted(children.get(book.id, []), key=repr)),
         )
         for book in rows
     }
