@@ -410,8 +410,8 @@ def _child_key(model: type, getter: Any) -> tuple[Any, ...]:
 
     ``getter(key)`` answers a stored column, or ``_MISSING`` for a field an entry leaves out, which
     then counts as the column's own default, exactly as the insert would store it."""
-    mapper = class_mapper(model)
-    values = []
+    mapper: Any = class_mapper(model)
+    values: list[Any] = []
     for key in _child_columns(model):
         value = getter(key)
         if value is _MISSING:

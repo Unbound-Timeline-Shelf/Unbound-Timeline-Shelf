@@ -309,6 +309,7 @@ async def _lookup_final_identity(
     db: AsyncSession,
     user_id: UUID,
     game: Game,
+    *,
     final_ids: dict[str, str],
     previous: dict,
     payload: MetadataRefreshRequest,
@@ -540,7 +541,13 @@ async def refresh_game_metadata(
     final_ids = _moved_beyond_the_lookup(decision, anchors, record)
     if final_ids:
         record, match, final_failures = await _lookup_final_identity(
-            db, current_user.id, game, final_ids, record, payload, preferences
+            db,
+            current_user.id,
+            game,
+            final_ids=final_ids,
+            previous=record,
+            payload=payload,
+            preferences=preferences,
         )
         provider_errors.extend(final_failures)
         if match is None:
