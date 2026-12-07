@@ -11,8 +11,10 @@ updates:
     schedule:
       interval: "weekly"
 
+  # The host's package.json lives in src/frontend. The repository root has no
+  # package.json, so with "/" Dependabot cannot find a dependency file and opens no npm PR.
   - package-ecosystem: "npm"
-    directory: "/"
+    directory: "/src/frontend"
     schedule:
       interval: "weekly"
     groups:
