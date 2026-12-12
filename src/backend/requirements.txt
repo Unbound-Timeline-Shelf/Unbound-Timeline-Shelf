@@ -1,11 +1,11 @@
 # Core web framework
-fastapi==0.165.0
+fastapi==0.166.0
 starlette==1.10.0
-uvicorn[standard]==0.55.0
+uvicorn[standard]==0.56.0
 
 # Database
-sqlalchemy[asyncio]==2.1.9
-psycopg[asyncio]==3.3.9
+sqlalchemy[asyncio]==2.1.10
+psycopg[asyncio]==3.3.10
 alembic==1.20.1
 
 # HTTP client
@@ -24,7 +24,7 @@ maxminddb==3.3.0
 tzdata==2026.6
 
 # External iCalendar subscriptions (parsing and bounded recurrence projection)
-icalendar==7.3.2
+icalendar==7.3.3
 python-dateutil==4.0.0
 
 # Prometheus metrics
@@ -34,10 +34,10 @@ prometheus-client==0.26.0
 python-dotenv==1.2.4
 
 # Encryption (secrets at rest, e.g. PSN npsso token)
-cryptography==51.0.0
+cryptography==51.0.1
 
 # OpenID Connect / OAuth 2.0
-Authlib==1.9.10
+Authlib==1.9.11
 itsdangerous==2.2.0
 
 # Development/testing
@@ -48,4 +48,4 @@ pylint==4.1.5
 types-requests==2.33.0.20261030
 types-python-dateutil==2.9.0.20261122
 
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
